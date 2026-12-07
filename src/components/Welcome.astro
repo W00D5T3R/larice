@@ -1,0 +1,206 @@
+---
+import "../styles/global.css"
+// src/pages/index.astro  — Tailwind CSS 4 only (no custom CSS).
+// Put your four 3:2 JPEGs in /public/strip/ (1.jpg … 4.jpg).
+// Fonts (optional) — add to your layout's <head>:
+// <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter+Tight:wght@400;500&display=swap" rel="stylesheet" />
+
+// Works with or without a `base` in astro.config.mjs.
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const photos = [1, 3, 2, 4].map((n) => ({
+  src: `${base}/strip/${n}.jpg`,
+  alt: `Photo ${n}`,
+}));
+
+// Placeholder copy — replace with your own.
+const lines = [
+  "Mehr Infos folgen!",
+];
+
+// ===== SETTINGS ============================================================
+// CSS variables, written as Tailwind arbitrary properties. The plain value is
+// for phones, the `md:` value for screens ≥ 768px. Any CSS length works
+// (underscores = spaces). Edit the values here.
+const settings = [
+  // Photo strip
+  "[--pad-y:1rem]", "md:[--pad-y:0rem]", //   space above the first / below the last photo
+  "[--pad-x:1rem]", "md:[--pad-x:1rem]", //     space left/right — bigger = smaller photos
+  "[--gap:1rem]", "md:[--gap:1rem]", //       space between the photos
+  "[--radius:0.25rem]", //                      photo corner rounding
+  "[--strip-bg:#000]", //                       color of padding and gaps
+
+  // Animated by the script (page color); don't need to change
+  "[--bg:rgb(250_249_246)]",
+].join(" ");
+// ===========================================================================
+---
+
+<main
+  id="page"
+  class={`relative w-full overflow-clip bg-(--bg) antialiased ${settings}`}
+>
+  <!--
+    BACKGROUND STAGE: one fixed full-screen box that holds the photo strip AND
+    the dark mask, so the mask is always painted on top of the photos.
+  -->
+  <div id="stage" class="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+    <div
+      id="strip-layer"
+      class="absolute inset-x-0 top-0 z-0 will-change-transform motion-reduce:will-change-auto"
+    >
+      <ol
+        id="strip"
+        class="m-0 grid w-full list-none grid-cols-1 gap-(--gap) bg-(--strip-bg) px-(--pad-x) py-(--pad-y) md:grid-cols-2"
+      >
+        {
+          photos.map((photo) => (
+            <li class="aspect-3/2 overflow-hidden rounded-(--radius) bg-(--strip-bg)">
+              <img
+                src={photo.src}
+                alt={photo.alt}
+                loading="eager"
+                decoding="async"
+                class="block size-full object-contain grayscale"
+              />
+            </li>
+          ))
+        }
+      </ol>
+    </div>
+
+    <!-- MASK: covers the whole screen, above the photos, darker on scroll -->
+    <div id="veil" class="absolute inset-0 z-1 bg-black opacity-45"></div>
+  </div>
+
+  <!--
+    FOREGROUND TEXT: normal flow with big gaps, revealed while scrolling.
+    The trailing "!" (Tailwind 4 important modifier) keeps sizes, colors and
+    margins from being overridden by global styles on h1/p.
+  -->
+  <section class="relative z-10 w-full px-6 pt-[14svh] text-center">
+    <div
+      id="text-layer"
+      class="flex w-full flex-col items-center text-center [text-shadow:0_2px_20px_rgb(0_0_0/0.65),0_1px_3px_rgb(0_0_0/0.5)] will-change-transform motion-reduce:will-change-auto"
+    >
+      <h1
+        class="m-10! font-serif text-6xl! leading-[0.88]! text-[#e7e5e4]!"
+      >
+        Sarah{<br>}&{<br>}Tobias
+      </h1>
+
+      <p
+        id="subtitle"
+        class="mt-80! mb-0! font-serif text-4xl! font-medium! text-[#e7e5e4]!"
+      >
+      9. Oktober 2027
+      </p>
+
+      <div
+        id="lines"
+        class="mx-auto mt-120 flex max-w-2xl flex-col gap-2"
+      >
+        {
+          lines.map((line) => (
+            <p class="m-0! text-2xl! font-serif leading-[1.4]! font-normal! text-[#e7e5e4]!">
+              {line}
+            </p>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  // ---- Tuning ---------------------------------------------------------
+  const TEXT_DEPTH = 0.15; // slight lag for the text
+  const VEIL_START = 0.3; // mask darkness at the very top (0–1), the title's brightness
+  const VEIL_END = 0.6; // maximum mask darkness (0–1), held from then on
+  const VEIL_FULL_AT = 0.4; // max darkness is reached when the subtitle's top edge
+  //                           is this far down the screen (0 = top, 1 = bottom)
+  const BG_START = [250, 249, 246]; // off-white page color
+  const BG_END = [231, 229, 224]; // slightly darker at the end
+  // ---------------------------------------------------------------------
+
+  const page = document.getElementById("page")!;
+  const stripLayer = document.getElementById("strip-layer")!;
+  const strip = document.getElementById("strip")!;
+  const textLayer = document.getElementById("text-layer")!;
+  const lines = document.getElementById("lines")!;
+  const subtitle = document.getElementById("subtitle")!;
+  const veil = document.getElementById("veil")!;
+
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let maxScroll = 1;
+  let stripTravel = 0; // how far the strip slides up over the whole scroll
+  let veilScroll = 1; // scroll distance over which the mask goes from lightest to darkest
+  let ticking = false;
+
+  // offsetTop ignores transforms, so this is the element's resting position
+  function restTop(el: HTMLElement) {
+    let y = 0;
+    let node: HTMLElement | null = el;
+    while (node && node !== page) {
+      y += node.offsetTop;
+      node = node.offsetParent as HTMLElement | null;
+    }
+    return y;
+  }
+
+  function measure() {
+    const vh = window.innerHeight;
+
+    // Long enough for the last text block to end near the middle of the
+    // screen, given the text's slight parallax lag.
+    const linesCenter = restTop(lines) + lines.offsetHeight / 2;
+    const scrollEnd = (linesCenter - vh * 0.55) / (1 - TEXT_DEPTH);
+    const docHeight = Math.max(vh * 1.5, scrollEnd + vh);
+    page.style.minHeight = `${docHeight}px`;
+    maxScroll = Math.max(1, docHeight - vh);
+
+    // The strip slides up exactly far enough that its bottom edge reaches
+    // the bottom of the screen at the end of the scroll.
+    stripTravel = Math.max(0, strip.offsetHeight - vh);
+
+    // The mask goes from lightest to darkest while the subtitle travels from
+    // where it starts up to VEIL_FULL_AT. The ramp is never shorter than a
+    // quarter of the screen, so it can't snap to dark if the subtitle starts
+    // out already close to (or above) that point.
+    veilScroll = Math.max(
+      vh * 0.25,
+      (restTop(subtitle) - vh * VEIL_FULL_AT) / (1 - TEXT_DEPTH),
+    );
+    update();
+  }
+
+  function update() {
+    ticking = false;
+    const y = window.scrollY;
+    const p = Math.min(1, Math.max(0, y / maxScroll));
+
+    // Mask: darkens until the subtitle reaches VEIL_FULL_AT, then stays at maximum
+    const q = Math.min(1, y / veilScroll);
+    veil.style.opacity = String(VEIL_START + (VEIL_END - VEIL_START) * q);
+
+    // Page color: off-white -> slightly darker
+    const bg = BG_START.map((s, i) => Math.round(s + (BG_END[i] - s) * p));
+    page.style.setProperty("--bg", `rgb(${bg.join(" ")})`);
+
+    if (reduce) return;
+
+    textLayer.style.transform = `translate3d(0, ${y * TEXT_DEPTH}px, 0)`;
+    stripLayer.style.transform = `translate3d(0, ${-stripTravel * p}px, 0)`;
+  }
+
+  function onScroll() {
+    if (!ticking) {
+      ticking = true;
+      requestAnimationFrame(update);
+    }
+  }
+
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", measure);
+  window.addEventListener("load", measure); // re-measure once images have loaded
+  measure();
+</script>
